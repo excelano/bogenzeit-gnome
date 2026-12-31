@@ -16,6 +16,13 @@ const KS_STEP_S = 100;
 const MAX_WAIT_S = 60;
 const RETRY_S = 60;
 const GLYPHS = {'☉': 'noon', '○': 'midnight', '△': 'sunrise', '▽': 'sunset'};
+const DAY_EVENTS = [
+    ['midnight', 'start', 'solar_midnight_start_utc'],
+    ['sunrise', '', 'sunrise_utc'],
+    ['noon', '', 'solar_noon_utc'],
+    ['sunset', '', 'sunset_utc'],
+    ['midnight', 'end', 'solar_midnight_end_utc'],
+];
 const LINE_RATIO = 0.3;
 const DOT_RATIO = 2.6 / 9;
 
@@ -38,11 +45,16 @@ function secondsToNextStep(reading, kiloseconds) {
     return Math.min(Math.max(wait, 0), MAX_WAIT_S);
 }
 
+function civilTime(utc, twelveHour) {
+    const local = GLib.DateTime.new_from_iso8601(utc, null).to_local();
+    return local.format(twelveHour ? '%-I:%M %p' : '%H:%M');
+}
+
 const Glyph = GObject.registerClass(
 class Glyph extends St.DrawingArea {
-    _init() {
+    _init(glyph = 'noon') {
         super._init({style_class: 'bogenzeit-glyph', y_align: Clutter.ActorAlign.CENTER});
-        this._glyph = 'noon';
+        this._glyph = glyph;
     }
 
     set glyph(glyph) {
@@ -81,6 +93,42 @@ class Glyph extends St.DrawingArea {
     }
 });
 
+// The current eighth, and the day's events in local civil time. An event the day
+// does not have, such as sunrise in a polar night, has no row.
+const DayMenu = GObject.registerClass(
+class DayMenu extends PopupMenu.PopupBaseMenuItem {
+    _init() {
+        super._init({reactive: false, can_focus: false, style_class: 'bogenzeit-day'});
+        const column = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            style_class: 'bogenzeit-day-rows',
+        });
+        this._eighth = new St.Label({style_class: 'bogenzeit-eighth'});
+        column.add_child(this._eighth);
+        this._rows = DAY_EVENTS.map(([glyph, name, key]) => {
+            const row = new St.BoxLayout({style_class: 'bogenzeit-reading'});
+            const time = new St.Label({x_expand: true, x_align: Clutter.ActorAlign.END});
+            row.add_child(new Glyph(glyph));
+            row.add_child(new St.Label({text: name}));
+            row.add_child(time);
+            column.add_child(row);
+            return {key, row, time};
+        });
+        this.add_child(column);
+    }
+
+    showReading(reading, twelveHour) {
+        this._eighth.text = reading.eighth ?? '';
+        this._eighth.visible = reading.eighth !== null;
+        for (const {key, row, time} of this._rows) {
+            row.visible = key in reading;
+            if (row.visible)
+                time.text = civilTime(reading[key], twelveHour);
+        }
+    }
+});
+
 const Indicator = GObject.registerClass(
 class Indicator extends PanelMenu.Button {
     _init(settings) {
@@ -102,6 +150,11 @@ class Indicator extends PanelMenu.Button {
         this._error.visible = false;
         this.menu.addMenuItem(this._error);
 
+        this._day = new DayMenu();
+        this._day.visible = false;
+        this.menu.addMenuItem(this._day);
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
         const unit = new PopupMenu.PopupSwitchMenuItem('Kiloseconds', settings.get_boolean('kiloseconds'));
         unit.connect('toggled', (_item, state) => settings.set_boolean('kiloseconds', state));
         this.menu.addMenuItem(unit);
@@ -110,6 +163,9 @@ class Indicator extends PanelMenu.Button {
             unit.setToggleState(settings.get_boolean('kiloseconds'));
             this._refresh();
         }, this);
+
+        this._desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        this._desktop.connectObject('changed::clock-format', () => this._refresh(), this);
 
         this._refresh();
     }
@@ -126,12 +182,15 @@ class Indicator extends PanelMenu.Button {
             const reading = JSON.parse(await bz(['--json'], cancellable));
             const text = await bz(['--form', kiloseconds ? 'offset' : 'span', '--precision', 'low'], cancellable);
             this._show(text.split('\n')[0].split(' | ').pop());
+            this._day.showReading(reading, this._desktop.get_string('clock-format') === '12h');
+            this._day.visible = true;
             this._error.visible = false;
             wait = secondsToNextStep(reading, kiloseconds);
         } catch (e) {
             if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 return;
             this._show('bz ?');
+            this._day.visible = false;
             this._error.label.text = e.message;
             this._error.visible = true;
             wait = RETRY_S;

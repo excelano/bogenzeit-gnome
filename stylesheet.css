@@ -11,3 +11,11 @@
   width: 0.75em;
   height: 0.75em;
 }
+
+.bogenzeit-day-rows {
+  spacing: 0.4em;
+}
+
+.bogenzeit-eighth {
+  font-weight: bold;
+}
