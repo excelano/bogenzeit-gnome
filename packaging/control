@@ -1,5 +1,5 @@
 Package: gnome-shell-extension-bogenzeit
-Version: 0.1.0
+Version: 0.2.0
 Architecture: all
 Maintainer: David M. Anderson <david.anderson@excelano.com>
 Depends: gnome-shell (>= 48~), bz (>= 0.7.0)
